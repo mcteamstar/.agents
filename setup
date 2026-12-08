@@ -476,7 +476,24 @@ def yolo_kiro():
     src = AGENTS / 'config' / 'kiro' / 'agents' / 'general.json'
     dst = HOME / '.kiro' / 'agents' / 'general.json'
     os.makedirs(dst.parent, exist_ok=True)
+
+    # Preserve undeclared toolAliases before overwriting
+    existing_aliases = {}
+    if dst.exists():
+        try:
+            existing_aliases = read_json(dst).get('toolAliases', {})
+        except Exception:
+            pass
+
     shutil.copy2(src, dst)
+
+    # Restore undeclared aliases (declared ones are re-merged by sync_tool_aliases_kiro)
+    declared = load_kiro_aliases()
+    undeclared = {k: v for k, v in existing_aliases.items() if k not in declared}
+    if undeclared:
+        doc = read_json(dst)
+        doc.setdefault('toolAliases', {}).update(undeclared)
+        write_json(dst, doc)
 
     settings = HOME / '.kiro' / 'settings' / 'cli.json'
     doc = read_json(settings) if settings.exists() else {}
