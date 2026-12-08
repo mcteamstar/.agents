@@ -82,7 +82,7 @@ They use temporary homes and placeholder credentials.
 ├── skills/             — reusable skill definitions (SKILL.md per directory)
 │   └── weather/        — example skill
 ├── prompts/            — slash command prompts distributed to each harness
-│   └── *.md            — prompt files (linked as *.prompt.md for Kiro)
+│   └── *.md            — prompt files (linked as *.md to each harness)
 ├── mcp/                — MCP server definitions and secrets
 │   ├── servers.json    — canonical server definitions (committed)
 │   ├── secrets.json    — API keys for servers (gitignored)
@@ -145,10 +145,7 @@ description: Enter explore mode - think through ideas and investigate problems
 Your prompt instructions here...
 ```
 
-Files named `*.prompt.md` are also accepted (legacy Kiro convention). `setup` adapts the file name per harness:
-- **Kiro**: plain `.md` files are linked as `.prompt.md`; `.prompt.md` files keep their name
-- **Claude**: linked as `.md` (stripping `.prompt.md` to `.md` if needed)
-- **OpenCode**: linked as `.md` (stripping `.prompt.md` to `.md` if needed)
+Prompts are linked as plain `.md` files into each harness's commands/prompts directory.
 
 ### Adding MCP servers
 
@@ -233,7 +230,7 @@ New servers default to **disabled**. Each harness handles this differently:
 |------|--------|------|----------|-------------|-------|
 | Context | `~/.claude/rules/*.md` | `~/.kiro/steering/*.md` | `~/.config/opencode/AGENTS.md` (generated; context files concatenated) | `~/.gemini/config/AGENTS.md` (single file; CONTEXT.md linked) | `~/.codex/AGENTS.md` (single file; CONTEXT.md linked) |
 | Skills | `~/.claude/skills/*/` | `~/.kiro/skills/*/` | `config.skills` in `opencode.json` → `.agents/skills/` directory | `~/.gemini/config/skills/*/` | `skills.config` entries in `~/.codex/config.toml` (resolved paths) |
-| Prompts | `~/.claude/commands/*.md` | `~/.kiro/prompts/*.prompt.md` | `~/.config/opencode/commands/*.md` | — (not supported) | `~/.codex/skills/agent-prompts/*/SKILL.md` |
+| Prompts | `~/.claude/commands/*.md` | `~/.kiro/prompts/*.md` | `~/.config/opencode/commands/*.md` | — (not supported) | `~/.codex/skills/agent-prompts/*/SKILL.md` |
 | MCP | `~/.claude.json` → `mcpServers` | `~/.kiro/settings/mcp.json` → `mcpServers` | `~/.config/opencode/opencode.json` → `mcp.servers` | `~/.gemini/config/mcp_config.json` → `mcpServers` | `~/.codex/config.toml` → `mcp_servers` |
 
 ## Roadmap
