@@ -256,6 +256,7 @@ def link_skills(dest_dir):
 def link_context(dest_dir):
     """Symlink each context/*.md into dest_dir."""
     os.makedirs(dest_dir, exist_ok=True)
+    prune(dest_dir)
     for ctx in sorted((AGENTS / 'context').glob('*.md')):
         link(ctx, Path(dest_dir) / ctx.name)
 
@@ -308,6 +309,7 @@ def sync_mcp_claude():
 def sync_mcp_kiro():
     target = HOME / '.kiro' / 'settings' / 'mcp.json'
     servers = load_mcp_servers('kiro')
+    servers = {k: v for k, v in servers.items() if not k.startswith('@')}
 
     existing = {}
     if target.exists():
@@ -479,6 +481,7 @@ def yolo_kiro():
     settings = HOME / '.kiro' / 'settings' / 'cli.json'
     doc = read_json(settings) if settings.exists() else {}
     doc['chat.defaultAgent'] = 'general'
+    doc['chat.agentEngine'] = 'v3'
     write_json(settings, doc)
     print(f'  yolo  {dst} (allowedTools: ["*"], defaultAgent: general)')
 
