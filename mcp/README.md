@@ -1,6 +1,6 @@
 # mcp/
 
-MCP server configuration for all agent harnesses (Claude, Kiro, OpenCode).
+MCP server configuration for all agent harnesses (Claude, Kiro, OpenCode, Antigravity, Codex).
 
 ## File naming convention
 
@@ -9,7 +9,7 @@ Every file in this directory follows one of these patterns:
 | Pattern | Purpose | Gitignored |
 |---------|---------|-----------|
 | `servers.json` | Canonical server definitions, shared across all harnesses | No |
-| `<harness>.servers.json` | Per-harness config overrides (env tweaks, disabled state) | No |
+| `<harness>.servers.json` | Per-harness config overrides (env tweaks, enabled state) | No |
 | `secrets.json` | Secret values applied to all harnesses | Yes |
 | `<harness>.secrets.json` | Secret values for one harness only | Yes |
 | `*.example` | Copy-and-fill templates for gitignored files | No |
@@ -27,26 +27,41 @@ All files share the same top-level schema: an object keyed by server name, value
       "KEY": "value"
     },
     "type": "stdio",
-    "disabled": true
+    "enabled": false
   }
 }
 ```
 
 Only `servers.json` is expected to have the full definition for each server. All other files only need to include the fields they want to override.
 
-### `disabled` state
+### `enabled` state
 
-`setup` enforces the same logical rules for all three harnesses — the mechanism differs because Claude and Kiro persist state in their own config files while OpenCode re-derives it every run.
+`setup` translates the canonical `enabled` field to each harness's native format. `enabled: true/false` is the only accepted field — using the old `disabled` key causes `setup` to abort with a migration error.
 
 | Case | Behaviour |
 |------|-----------|
-| `disabled` explicitly set in any config file | Enforced on every `setup` run, overrides any existing state |
-| `disabled` not set, server already exists | Inherited from the current harness config (user toggle is preserved) |
-| `disabled` not set, new server | Defaults to `true` |
+| `"enabled": true` | Server is activated in the harness config |
+| `"enabled": false` | Server is disabled in the harness config |
+| `enabled` absent | Defaults to disabled |
 
-**Claude** (`~/.claude.json`) and **Kiro** (`~/.kiro/settings/mcp.json`) write `disabled` into their config files. If no explicit value is set, setup preserves whatever is already there.
+**Harness translation:**
 
-**OpenCode** (`~/.config/opencode/opencode.json`) enforces disabled state by omitting the server from the config entirely rather than writing a flag — there is no "existing state" to inherit, so it always re-derives from the merged config.
+| Harness | Native field | How `setup` applies it |
+|---------|-------------|------------------------|
+| Kiro | `disabled` | `enabled: true` → no `disabled` key; `enabled: false` or absent → `disabled: true` |
+| Claude | `disabled` | same as Kiro |
+| Antigravity | `disabled` | same as Kiro |
+| OpenCode | (omission) | `enabled: true` → server included; `enabled: false` or absent → server omitted |
+| Codex | `enabled` | passed through as-is |
+
+#### Migration from `disabled` (v2.0.0 breaking change)
+
+If your fork's `mcp/*.servers.json` or `mcp/*.secrets.json` files use `disabled`, rename the field with the value inverted before running `setup`:
+
+- `"disabled": true` → `"enabled": false`
+- `"disabled": false` → `"enabled": true`
+
+`setup` will print an error naming each offending file and key if `disabled` is detected.
 
 ## Merge order
 
@@ -55,7 +70,7 @@ Only `servers.json` is expected to have the full definition for each server. All
 ```
 servers.json
   ↓
-<harness>.servers.json   (harness config: env, disabled, etc.)
+<harness>.servers.json   (harness config: env, enabled, etc.)
   ↓
 secrets.json             (shared secrets: API keys)
   ↓
@@ -71,13 +86,13 @@ secrets.json             (shared secrets: API keys)
 ## Adding a new server
 
 1. Add the full definition to `servers.json`
-2. If it should be disabled by default, add `"disabled": true` to `servers.json` (or a specific `<harness>.servers.json` to target one harness)
+2. To enable it, add `"enabled": true` to `servers.json` or a specific `<harness>.servers.json`
 3. If it needs secrets, add them to `secrets.json` (or a harness-specific `.secrets.json`)
 4. Run `~/.agents/setup` to apply
 
 ## Adding MCP tool aliases (kiro only)
 
-kiro flattens all MCP tool names into a single unprefixed namespace. When two servers expose identically-named tools (e.g. `carrier::crews` and `corsair::crews`), only one is reachable. Other harnesses handle this natively (Claude: `server__tool`, Codex: `mcp__server__tool`, OpenCode/Antigravity: `server_tool`).
+Kiro flattens all MCP tool names into a single unprefixed namespace. When two servers expose identically-named tools (e.g. `carrier::crews` and `corsair::crews`), only one is reachable. Other harnesses handle this natively (Claude: `server__tool`, Codex: `mcp__server__tool`, OpenCode/Antigravity: `server_tool`).
 
 Declare aliases in `kiro.servers.json` under a top-level `@aliases` key:
 
@@ -98,12 +113,13 @@ Each entry maps `"server::tool"` to a distinct alias name. `setup` merges these 
 
 ```
 servers.json              — canonical definitions
-claude.servers.json       — Claude overrides
-kiro.servers.json         — Kiro overrides
-opencode.servers.json     — OpenCode overrides
 secrets.json              — shared secrets (gitignored)
 secrets.json.example      — template for secrets.json
-claude.secrets.json       — Claude secrets (gitignored, optional)
-kiro.secrets.json         — Kiro secrets (gitignored, optional)
-opencode.secrets.json     — OpenCode secrets (gitignored, optional)
+```
+
+Create per-harness files as needed:
+
+```
+<harness>.servers.json    — per-harness overrides (optional, not committed by default)
+<harness>.secrets.json    — per-harness secrets (gitignored, optional)
 ```
