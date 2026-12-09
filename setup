@@ -278,7 +278,7 @@ def install_plugin_claude(name, path, alias=None, enabled=True):
         return
 
     # Install plugin
-    ret = os.system(f'claude plugin add {name}@{marketplace_name} >/dev/null 2>&1')
+    ret = os.system(f'claude plugin install {name}@{marketplace_name} >/dev/null 2>&1')
     if ret != 0:
         print(f'  error  plugin claude:{name} (install failed)')
         return
