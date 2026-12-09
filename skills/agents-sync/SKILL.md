@@ -1,5 +1,6 @@
 ---
-description: Re-run the .agents setup script to sync skills, context, prompts, and MCP config
+name: agents-sync
+description: Re-run the .agents setup script to sync skills, context, and MCP config across all harnesses. Use when asked to re-run setup, sync agents, sync skills, sync harnesses, or update harness configuration.
 ---
 
 Run `~/.agents/setup` to re-sync all harness configuration. If it fails because

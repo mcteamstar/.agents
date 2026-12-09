@@ -1,9 +1,3 @@
----
-name: manage-mcp
-description: Enable or disable MCP servers per harness (kiro, claude, opencode) and apply changes via setup.
-version: 1.0.0
----
-
 # MCP Server Management
 
 Manage which MCP servers are loaded in each agent harness.

@@ -1,0 +1,8 @@
+{
+  "ghostship": {
+    "url": "https://github.com/mcteamstar/ghostship",
+    "subdir": ".claude-plugin",
+    "ref": "main",
+    "enabled": false
+  }
+}

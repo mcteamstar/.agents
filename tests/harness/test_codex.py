@@ -1,4 +1,4 @@
-"""Run with: python3 -m unittest discover -s tests -v."""
+"""Run with: python3 -m unittest discover -s tests -v"""
 
 import json
 import random
@@ -10,13 +10,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-try:
-    import tomllib
-except ModuleNotFoundError:
-    import tomli as tomllib
 
-
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 BOOTSTRAP = '''
 import runpy, sys
 from pathlib import Path
@@ -64,7 +59,7 @@ class CodexSetupTests(unittest.TestCase):
         self.api['write_toml'](self.config, doc)
 
     def read_config(self):
-        return tomllib.loads(self.config.read_text())
+        return self.api['read_toml'](self.config)
 
     def run_setup(self, *args, answers='', success=True):
         result = subprocess.run(
@@ -86,11 +81,8 @@ class CodexSetupTests(unittest.TestCase):
         self.assertFalse(doc['mcp_servers']['nexus']['enabled'])
         self.assertEqual(doc['mcp_servers']['carrier']['http_headers']['X.Header'], 'test')
         self.assertEqual(doc['mcp_servers']['nexus']['env']['TEST_TOKEN'], 'TEST_ONLY')
-        command = self.user_dir / '.codex/skills/agent-prompts/example/SKILL.md'
-        self.assertTrue(command.is_file())
-        self.assertIn(str(self.repo / 'prompts/example.md'), command.read_text())
-        self.assertIn('allow_implicit_invocation: false', (command.parent / 'agents/openai.yaml').read_text())
-        self.assertIn({'path': str(command), 'enabled': True}, doc['skills']['config'])
+        # prompts/ is ignored — no agent-prompts stub skill should be created
+        self.assertFalse((self.user_dir / '.codex/skills/agent-prompts').exists())
         self.assertEqual((self.user_dir / '.codex/AGENTS.md').read_text(), 'Standing instructions\n')
         self.assertEqual(doc['skills']['config'][0]['path'], str(self.repo / 'skills/example'))
         self.assertFalse((self.user_dir / '.codex/commands').exists())
@@ -199,6 +191,16 @@ class CodexSetupTests(unittest.TestCase):
                 self.write_config(doc)
                 self.assertEqual(self.read_config(), doc)
                 self.assertEqual(self.api['read_toml'](self.config), doc)
+
+    def test_disabled_key_aborts_setup(self):
+        # setup must abort with exit 1 if any mcp config file contains a 'disabled' key
+        self.save_json('codex.servers.json', {'carrier': {'disabled': False}, 'nexus': {'enabled': False}})
+        result = self.run_setup('codex', success=False)
+        self.assertIn('disabled', result.stdout)
+        self.assertIn('enabled', result.stdout)
+        self.assertIn('codex.servers.json', result.stdout)
+        # config must not have been written
+        self.assertFalse(self.config.exists())
 
 
 if __name__ == '__main__':
