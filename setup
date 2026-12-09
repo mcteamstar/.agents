@@ -14,6 +14,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -166,6 +167,357 @@ def load_mcp_servers(harness):
     return expand_paths(servers)
 
 
+def install_plugin_codex(name, path, alias=None, enabled=True):
+    """Install, update, or uninstall a plugin in Codex.
+
+    `name` is the manifest name used for marketplace lookup. `alias` is
+    Kiro-specific and ignored here — Codex has no post-install rename.
+
+    For url-based entries, the marketplace path is the cache root (not the
+    subdir). Codex resolves the plugin root itself via marketplace.json.
+
+    enabled=True  → register marketplace, install under manifest name
+    enabled=False → uninstall if currently installed; no-op if not present
+    """
+    if not enabled:
+        ret = os.system(f'codex plugin remove {name} >/dev/null 2>&1')
+        if ret == 0:
+            print(f'  uninstalled  plugin codex:{name}')
+        return
+
+    # For url-sourced plugins the cache root (not the subdir) is the
+    # marketplace root — Codex finds plugin.json / marketplace.json from there.
+    cache_root = AGENTS / 'plugins' / '.cache' / name
+    marketplace_path = str(cache_root) if cache_root.exists() else path
+
+    # Derive marketplace name from marketplace.json or plugin name
+    marketplace_name = name
+    for candidate in [Path(path), cache_root]:
+        mj = candidate / 'marketplace.json'
+        if mj.exists():
+            try:
+                marketplace_name = read_json(mj).get('name', name)
+            except Exception:
+                pass
+            break
+        mj2 = candidate / '.claude-plugin' / 'marketplace.json'
+        if mj2.exists():
+            try:
+                marketplace_name = read_json(mj2).get('name', name)
+            except Exception:
+                pass
+            break
+
+    # Register marketplace — if already registered from a different path, remove and re-add
+    ret = os.system(f'codex plugin marketplace add {marketplace_path} >/dev/null 2>&1')
+    if ret != 0:
+        # May be registered from a different source path; remove and retry
+        os.system(f'codex plugin marketplace remove {marketplace_name} >/dev/null 2>&1')
+        ret = os.system(f'codex plugin marketplace add {marketplace_path} >/dev/null 2>&1')
+    if ret != 0:
+        print(f'  error  plugin codex:{name} (marketplace add failed)')
+        return
+
+    # Install plugin
+    ret = os.system(f'codex plugin add {name}@{marketplace_name} >/dev/null 2>&1')
+    if ret != 0:
+        print(f'  error  plugin codex:{name} (install failed)')
+        return
+
+    print(f'  installed  plugin codex:{name}')
+
+
+def install_plugin_claude(name, path, alias=None, enabled=True):
+    """Install, update, or uninstall a plugin in Claude Code.
+
+    `name` is the manifest name used for marketplace lookup. `alias` is
+    Kiro-specific and ignored here — Claude Code has no post-install rename.
+
+    For url-based entries, the marketplace path is the cache root (not the
+    subdir). Claude resolves the plugin root itself via marketplace.json,
+    same model as Codex.
+
+    NOTE: Claude Code marketplace name derivation for local paths has not been
+    tested (claude not installed on this machine). Assumes repo-root marketplace
+    model matching Codex and ghostship PACKAGING.md.
+    """
+    if not enabled:
+        ret = os.system(f'claude plugin uninstall {name} >/dev/null 2>&1')
+        if ret == 0:
+            print(f'  uninstalled  plugin claude:{name}')
+        return
+
+    # For url-sourced plugins use the cache root as the marketplace path.
+    cache_root = AGENTS / 'plugins' / '.cache' / name
+    marketplace_path = str(cache_root) if cache_root.exists() else path
+
+    root = Path(path)
+
+    # Derive marketplace name from marketplace.json if present
+    marketplace_name = name
+    for candidate in [Path(path), cache_root]:
+        mj = candidate / '.claude-plugin' / 'marketplace.json'
+        if mj.exists():
+            try:
+                marketplace_name = read_json(mj).get('name', name)
+            except Exception:
+                pass
+            break
+        mj2 = candidate / 'marketplace.json'
+        if mj2.exists():
+            try:
+                marketplace_name = read_json(mj2).get('name', name)
+            except Exception:
+                pass
+            break
+
+    # Register marketplace (idempotent)
+    ret = os.system(f'claude plugin marketplace add {marketplace_path} >/dev/null 2>&1')
+    if ret != 0:
+        print(f'  error  plugin claude:{name} (marketplace add failed)')
+        return
+
+    # Install plugin
+    ret = os.system(f'claude plugin add {name}@{marketplace_name} >/dev/null 2>&1')
+    if ret != 0:
+        print(f'  error  plugin claude:{name} (install failed)')
+        return
+
+    print(f'  installed  plugin claude:{name}')
+
+
+def install_plugin_agy(name, path, alias=None, enabled=True):
+    """Install, update, or uninstall an Agent Plugins-format plugin in Antigravity.
+
+    `name` is the manifest name (key in plugins.json).
+    `alias` patches the installed plugin identity — same approach as Kiro.
+
+    enabled=True  → install, patch to alias if set, skip if up to date
+    enabled=False → uninstall if currently installed; no-op if not present
+    """
+    effective_name = alias or name
+    plugins_dir = HOME / '.gemini' / 'config' / 'plugins'
+    installed_dir = plugins_dir / effective_name
+
+    if not path:
+        print(f'  skipped  plugin agy:{effective_name} (no path resolved)')
+        return
+
+    # --- Uninstall path ---
+    if not enabled:
+        if installed_dir.exists():
+            ret = os.system(f'agy plugin uninstall {effective_name} >/dev/null 2>&1')
+            if ret == 0:
+                print(f'  uninstalled  plugin agy:{effective_name}')
+            else:
+                print(f'  error  plugin agy:{effective_name} (uninstall failed)')
+        return
+
+    # Read source version from manifest
+    source_manifest = Path(path) / 'plugin.json'
+    source_version = None
+    if source_manifest.exists():
+        source_version = read_json(source_manifest).get('version')
+
+    # Check currently installed version — skip if up to date
+    installed_manifest = installed_dir / 'plugin.json'
+    if installed_manifest.exists():
+        if read_json(installed_manifest).get('version') == source_version and source_version:
+            print(f'  ok  plugin agy:{effective_name} (v{source_version})')
+            return
+
+    # Uninstall existing before reinstall
+    if installed_dir.exists():
+        os.system(f'agy plugin uninstall {effective_name} >/dev/null 2>&1')
+
+    # Install from source path (agy uses manifest name initially)
+    ret = os.system(f'agy plugin install {path} >/dev/null 2>&1')
+    if ret != 0:
+        print(f'  error  plugin agy:{effective_name} (install failed)')
+        return
+
+    # Apply alias patch if alias differs from manifest name
+    if alias and alias != name:
+        raw_installed = plugins_dir / name
+        if raw_installed.exists():
+            raw_manifest = raw_installed / 'plugin.json'
+            if raw_manifest.exists():
+                doc = read_json(raw_manifest)
+                doc['name'] = alias
+                write_json(raw_manifest, doc)
+            raw_installed.rename(installed_dir)
+
+    version_str = f' (v{source_version})' if source_version else ''
+    print(f'  installed  plugin agy:{effective_name}{version_str}')
+
+
+def install_plugin_kiro(name, path, alias=None, enabled=True):
+    """Install, update, or uninstall an Agent Plugins-format power in Kiro.
+
+    `name` is the manifest name (key in plugins.json).
+    `alias` is the installed name in Kiro — powers identity only, skills untouched.
+    For Claude/Codex there is no post-install rename; `alias` is Kiro-specific.
+
+    enabled=True  → install, patch to alias if set, skip if up to date
+    enabled=False → uninstall if currently installed; no-op if not present
+    """
+    effective_name = alias or name
+    installed_json_path = HOME / '.kiro' / 'powers' / 'installed.json'
+    installed_dir = HOME / '.kiro' / 'powers' / 'installed' / effective_name
+
+    # --- Uninstall path ---
+    if not enabled:
+        if installed_json_path.exists():
+            names = [e.get('name') for e in read_json(installed_json_path).get('installedPowers', [])]
+            if effective_name in names:
+                ret = os.system(f'kiro-cli powers uninstall {effective_name} >/dev/null 2>&1')
+                if ret == 0:
+                    print(f'  uninstalled  plugin kiro:{effective_name}')
+                else:
+                    print(f'  error  plugin kiro:{effective_name} (uninstall failed)')
+        return
+
+    # Read source version from manifest
+    source_manifest = Path(path) / 'plugin.json'
+    source_version = None
+    if source_manifest.exists():
+        source_version = read_json(source_manifest).get('version')
+
+    # Check currently installed version — skip if up to date
+    installed_manifest = installed_dir / 'plugin.json'
+    if installed_manifest.exists():
+        if read_json(installed_manifest).get('version') == source_version and source_version:
+            print(f'  ok  plugin kiro:{effective_name} (v{source_version})')
+            return
+
+    # Uninstall existing before reinstall
+    if installed_json_path.exists():
+        existing = [e.get('name') for e in read_json(installed_json_path).get('installedPowers', [])]
+        if effective_name in existing:
+            os.system(f'kiro-cli powers uninstall {effective_name} >/dev/null 2>&1')
+
+    # Install from source path (Kiro uses manifest name initially)
+    ret = os.system(f'kiro-cli powers install {path} >/dev/null 2>&1')
+    if ret != 0:
+        print(f'  error  plugin kiro:{effective_name} (install failed)')
+        return
+
+    # Apply alias patch if alias differs from manifest name
+    if alias and alias != name:
+        raw_installed = HOME / '.kiro' / 'powers' / 'installed' / name
+        if raw_installed.exists():
+            raw_manifest = raw_installed / 'plugin.json'
+            if raw_manifest.exists():
+                doc = read_json(raw_manifest)
+                doc['name'] = alias
+                write_json(raw_manifest, doc)
+            raw_installed.rename(installed_dir)
+        if installed_json_path.exists():
+            registry = read_json(installed_json_path)
+            for entry in registry.get('installedPowers', []):
+                if entry.get('name') == name:
+                    entry['name'] = alias
+            write_json(installed_json_path, registry)
+
+    version_str = f' (v{source_version})' if source_version else ''
+    print(f'  installed  plugin kiro:{effective_name}{version_str}')
+
+
+def resolve_plugin_path(name, entry):
+    """Resolve the plugin root path for an entry.
+
+    For `path` entries: expand ${HOME} and return as-is.
+    For `url` entries: clone to plugins/.cache/<name>/ on first use,
+    pull on subsequent runs, then return cache_dir/subdir (or cache_dir).
+    Returns empty string if resolution fails.
+    """
+    path = entry.get('path', '')
+    url = entry.get('url', '')
+
+    if path:
+        return expand_paths(path)
+
+    if url:
+        subdir = entry.get('subdir', '')
+        ref = entry.get('ref', '')
+        cache_dir = AGENTS / 'plugins' / '.cache' / name
+
+        if cache_dir.exists():
+            # Update existing cache
+            if ref:
+                os.system(f'git -C {cache_dir} fetch --quiet origin 2>/dev/null')
+                os.system(f'git -C {cache_dir} checkout --quiet {ref} 2>/dev/null')
+            else:
+                os.system(f'git -C {cache_dir} pull --ff-only --quiet 2>/dev/null')
+            print(f'  updated  plugin cache: {name}')
+        else:
+            # Clone fresh
+            cache_dir.parent.mkdir(parents=True, exist_ok=True)
+            cmd = ['git', 'clone', '--quiet', url, str(cache_dir)]
+            if ref:
+                cmd += ['--branch', ref]
+            ret = subprocess.run(cmd, capture_output=True).returncode
+            if ret != 0 and ref:
+                # ref might be a commit hash — clone default branch then checkout
+                cmd_no_branch = ['git', 'clone', '--quiet', url, str(cache_dir)]
+                ret = subprocess.run(cmd_no_branch, capture_output=True).returncode
+                if ret == 0:
+                    os.system(f'git -C {cache_dir} checkout --quiet {ref} 2>/dev/null')
+            if ret != 0:
+                print(f'  error  plugin "{name}": git clone failed ({url})')
+                return ''
+            print(f'  cloned   plugin cache: {name}')
+
+        return str(cache_dir / subdir) if subdir else str(cache_dir)
+
+    return ''
+
+
+def load_plugins(harness):
+    """Load plugin definitions for a harness.
+
+    Claude reads only plugins/claude.plugins.json — it has its own plugin
+    system and does not use the Agent Plugins base.
+
+    All other harnesses (Kiro, AGY, Codex, OpenCode) read plugins/plugins.json
+    as the base, then deep-merge plugins/<harness>.plugins.json if present.
+
+    enabled/disabled state is returned as-is for callers to act on
+    (enabled:false → uninstall if installed).
+    Returns dict of {name: entry} for plugins that have a path or url.
+    """
+    if harness == 'claude':
+        source = AGENTS / 'plugins' / 'claude.plugins.json'
+        if not source.exists():
+            return {}
+        plugins = read_json(source)
+    else:
+        base_path = AGENTS / 'plugins' / 'plugins.json'
+        if not base_path.exists():
+            return {}
+        plugins = read_json(base_path)
+        override_path = AGENTS / 'plugins' / f'{harness}.plugins.json'
+        if override_path.exists():
+            for name, cfg in read_json(override_path).items():
+                plugins.setdefault(name, {})
+                deep_merge(plugins[name], cfg)
+
+    # Strip comment/format/example pseudo-keys
+    plugins = {k: v for k, v in plugins.items() if not k.startswith('_')}
+    result = {}
+    for name, entry in plugins.items():
+        path = entry.get('path', '')
+        url = entry.get('url', '')
+        if path.startswith('http://') or path.startswith('https://'):
+            print(f'  ⚠  plugin "{name}": use "url" field for git sources, not "path".')
+            continue
+        if not path and not url:
+            print(f'  ⚠  plugin "{name}": no "path" or "url" defined, skipping.')
+            continue
+        result[name] = entry
+    return result
+
+
 def load_kiro_aliases():
     """Read and validate the aliases block from mcp/kiro.servers.json.
 
@@ -256,21 +608,9 @@ def link_skills(dest_dir):
 def link_context(dest_dir):
     """Symlink each context/*.md into dest_dir."""
     os.makedirs(dest_dir, exist_ok=True)
+    prune(dest_dir)
     for ctx in sorted((AGENTS / 'context').glob('*.md')):
         link(ctx, Path(dest_dir) / ctx.name)
-
-
-def link_prompts(dest_dir):
-    """Symlink prompts/*.md into dest_dir as plain .md files."""
-    prompts_dir = AGENTS / 'prompts'
-    if not prompts_dir.is_dir():
-        return
-    os.makedirs(dest_dir, exist_ok=True)
-    prune(dest_dir)
-    for prompt in sorted(prompts_dir.glob('*.md')):
-        dest_name = prompt.name
-        dest = Path(dest_dir) / dest_name
-        link(prompt, dest)
 
 
 def merge_config(src_path, target_path):
@@ -283,6 +623,31 @@ def merge_config(src_path, target_path):
 
 # --- MCP sync ---
 
+def check_mcp_disabled_keys():
+    """Abort if any mcp config file uses the deprecated 'disabled' key."""
+    patterns = ['*.servers.json', '*.secrets.json']
+    violations = []
+    for pattern in patterns:
+        for path in sorted((AGENTS / 'mcp').glob(pattern)):
+            data = read_json(path)
+            for server_name, cfg in data.items():
+                if isinstance(cfg, dict) and 'disabled' in cfg:
+                    violations.append((path.name, server_name))
+    if not violations:
+        return
+    print('ERROR: mcp config uses deprecated "disabled" key (removed in v2.0.0)')
+    print()
+    for fname, sname in violations:
+        print(f'  mcp/{fname}  →  "{sname}": {{"disabled": ...}}')
+    print()
+    print('Migration: replace "disabled" with "enabled" (inverted):')
+    print('  "disabled": true   →   "enabled": false')
+    print('  "disabled": false  →   "enabled": true')
+    print()
+    print('See CHANGELOG.md for the full v2.0.0 migration guide.')
+    sys.exit(1)
+
+
 def sync_mcp_claude():
     target = HOME / '.claude.json'
     servers = load_mcp_servers('claude')
@@ -291,11 +656,9 @@ def sync_mcp_claude():
     existing = doc.get('mcpServers', {})
 
     def clean(name, cfg):
-        result = {k: v for k, v in cfg.items() if k != 'disabled'}
-        if 'disabled' in cfg:
-            result['disabled'] = cfg['disabled']
-        elif name in existing and 'disabled' in existing[name]:
-            result['disabled'] = existing[name]['disabled']
+        result = {k: v for k, v in cfg.items() if k != 'enabled'}
+        if cfg.get('enabled', False):
+            result.pop('disabled', None)
         else:
             result['disabled'] = True
         return result
@@ -308,17 +671,16 @@ def sync_mcp_claude():
 def sync_mcp_kiro():
     target = HOME / '.kiro' / 'settings' / 'mcp.json'
     servers = load_mcp_servers('kiro')
+    servers = {k: v for k, v in servers.items() if not k.startswith('@')}
 
     existing = {}
     if target.exists():
         existing = read_json(target).get('mcpServers', {})
 
     def clean(name, cfg):
-        result = {k: v for k, v in cfg.items() if k != 'disabled'}
-        if 'disabled' in cfg:
-            result['disabled'] = cfg['disabled']
-        elif name in existing:
-            result['disabled'] = existing[name].get('disabled', False)
+        result = {k: v for k, v in cfg.items() if k != 'enabled'}
+        if cfg.get('enabled', False):
+            result.pop('disabled', None)
         else:
             result['disabled'] = True
         return result
@@ -360,11 +722,9 @@ def sync_mcp_agy():
     existing = doc.get('mcpServers', {})
 
     def clean(name, cfg):
-        result = {k: v for k, v in cfg.items() if k != 'disabled'}
-        if 'disabled' in cfg:
-            result['disabled'] = cfg['disabled']
-        elif name in existing:
-            result['disabled'] = existing[name].get('disabled', False)
+        result = {k: v for k, v in cfg.items() if k != 'enabled'}
+        if cfg.get('enabled', False):
+            result.pop('disabled', None)
         else:
             result['disabled'] = True
         return result
@@ -374,12 +734,19 @@ def sync_mcp_agy():
     print(f'  updated  {target}')
 
 
-def sync_mcp_opencode():
-    target = HOME / '.config' / 'opencode' / 'opencode.json'
-    servers = load_mcp_servers('opencode')
+def collect_opencode_plugins(plugins):
+    """Extract skills paths and MCP servers from Agent Plugins entries for OpenCode.
 
-    for name in servers:
-        servers[name].setdefault('disabled', True)
+    Returns (extra_skills, extra_mcp, remove_skills, remove_mcp_names) where:
+    - extra_skills: list of resolved skill dir paths to add (enabled entries)
+    - extra_mcp: dict of server configs to merge in (enabled entries, OpenCode format)
+    - remove_skills: list of path prefixes to strip from skills (disabled entries)
+    - remove_mcp_names: set of server names to remove (disabled entries)
+    """
+    extra_skills = []
+    extra_mcp = {}
+    remove_skills = []
+    remove_mcp_names = set()
 
     def to_opencode(cfg):
         result = {}
@@ -393,14 +760,97 @@ def sync_mcp_opencode():
         if env:
             result['environment'] = env
         for k, v in cfg.items():
-            if k not in ('type', 'command', 'args', 'env', 'disabled'):
+            if k not in ('type', 'command', 'args', 'env', 'enabled'):
+                result[k] = v
+        return result
+
+    for name, entry in plugins.items():
+        path = resolve_plugin_path(name, entry)
+        if not path:
+            continue
+        plugin_root = Path(path)
+        enabled = entry.get('enabled', True)
+
+        # Collect MCP server names from mcp.json (for both add and remove)
+        mcp_path = plugin_root / 'mcp.json'
+        plugin_servers = {}
+        if mcp_path.exists():
+            raw = read_json(mcp_path)
+            plugin_servers = raw.get('mcpServers', raw)  # top-level dict or mcpServers key
+
+        # Collect skills paths (for both add and remove)
+        plugin_skills = []
+        manifest_path = plugin_root / 'plugin.json'
+        if manifest_path.exists():
+            manifest = read_json(manifest_path)
+            skills_field = manifest.get('skills', [])
+            if isinstance(skills_field, str):
+                skills_field = [skills_field]
+            for s in skills_field:
+                skill_path = (plugin_root / s.lstrip('/')).resolve()
+                if skill_path.exists() and str(skill_path) not in plugin_skills:
+                    plugin_skills.append(str(skill_path))
+        if not plugin_skills:
+            default = (plugin_root / 'skills').resolve()
+            if default.exists():
+                plugin_skills.append(str(default))
+
+        if enabled:
+            extra_skills.extend(s for s in plugin_skills if s not in extra_skills)
+            for sname, scfg in plugin_servers.items():
+                extra_mcp[sname] = to_opencode(scfg)
+            if plugin_skills:
+                print(f'  plugin opencode:{name} ({len(plugin_skills)} skill dir(s), {len(plugin_servers)} mcp server(s))')
+        else:
+            remove_skills.extend(plugin_skills)
+            remove_mcp_names.update(plugin_servers.keys())
+
+    return extra_skills, extra_mcp, remove_skills, remove_mcp_names
+
+
+def sync_mcp_opencode(extra_skills=None, extra_mcp=None, remove_skills=None, remove_mcp_names=None):
+    target = HOME / '.config' / 'opencode' / 'opencode.json'
+    servers = load_mcp_servers('opencode')
+
+    def to_opencode(cfg):
+        result = {}
+        t = cfg.get('type', 'remote' if 'url' in cfg else 'stdio')
+        result['type'] = 'local' if t == 'stdio' else t
+        cmd = cfg.get('command', '')
+        args = cfg.get('args', [])
+        if t == 'stdio':
+            result['command'] = ([cmd] if cmd else []) + args
+        env = cfg.get('env', {})
+        if env:
+            result['environment'] = env
+        for k, v in cfg.items():
+            if k not in ('type', 'command', 'args', 'env', 'enabled'):
                 result[k] = v
         return result
 
     doc = read_json(target) if target.exists() else {}
-    active = {n: to_opencode(c) for n, c in servers.items() if not c.get('disabled', True)}
+    active = {n: to_opencode(c) for n, c in servers.items() if c.get('enabled', False)}
+    # Merge plugin MCP servers; remove disabled plugin servers
+    if extra_mcp:
+        active.update(extra_mcp)
+    if remove_mcp_names:
+        for n in remove_mcp_names:
+            active.pop(n, None)
     doc['mcp'] = {'servers': active} if active else {}
-    doc['skills'] = [str(AGENTS / 'skills')]
+    # Base skills path + plugin skill paths; prune disabled plugin paths
+    base_skills = str(AGENTS / 'skills')
+    existing_skills = doc.get('skills', [base_skills])
+    if remove_skills:
+        existing_skills = [s for s in existing_skills
+                           if not any(s == r or s.startswith(r + '/') for r in remove_skills)]
+    all_skills = [base_skills]
+    for s in existing_skills:
+        if s != base_skills and s not in all_skills:
+            all_skills.append(s)
+    for s in (extra_skills or []):
+        if s not in all_skills:
+            all_skills.append(s)
+    doc['skills'] = all_skills
     # Remove legacy v1 instructions key if present from a prior run
     doc.pop('instructions', None)
     write_json(target, doc)
@@ -435,7 +885,7 @@ def sync_mcp_codex():
                 result[key] = cfg[key]
             elif key in existing.get(name, {}):
                 result[key] = existing[name][key]
-        # Preserve prior enable/disable state; new servers default to disabled.
+        # New servers default to disabled; existing preserve their state.
         if 'enabled' in cfg:
             result['enabled'] = cfg['enabled']
         elif name in existing and 'enabled' in existing[name]:
@@ -519,8 +969,9 @@ def run_claude(yolo=False):
             print(f'  pruned  {d} (broken symlink)')
     link_skills(HOME / '.claude' / 'skills')
     link_context(HOME / '.claude' / 'rules')
-    link_prompts(HOME / '.claude' / 'commands')
     sync_mcp_claude()
+    for name, entry in load_plugins('claude').items():
+        install_plugin_claude(name, resolve_plugin_path(name, entry), entry.get('alias'), entry.get('enabled', True))
     if yolo:
         yolo_claude()
 
@@ -533,8 +984,14 @@ def run_kiro(yolo=False):
             print(f'  pruned  {d} (broken symlink)')
     link_skills(HOME / '.kiro' / 'skills')
     link_context(HOME / '.kiro' / 'steering')
-    link_prompts(HOME / '.kiro' / 'prompts')
     sync_mcp_kiro()
+    for name, entry in load_plugins('kiro').items():
+        install_plugin_kiro(
+            name,
+            resolve_plugin_path(name, entry),
+            entry.get('alias'),
+            entry.get('enabled', True),
+        )
     if yolo:
         yolo_kiro()
     aliases = load_kiro_aliases()
@@ -559,14 +1016,23 @@ def run_agy(yolo=False):
     # Skills live in ~/.gemini/config/skills/
     link_skills(config_dir / 'skills')
     sync_mcp_agy()
+    for name, entry in load_plugins('antigravity').items():
+        install_plugin_agy(name, resolve_plugin_path(name, entry), entry.get('alias'), entry.get('enabled', True))
     if yolo:
         yolo_agy()
 
 
 def run_opencode(yolo=False):
     print('=== OpenCode ===')
-    link_prompts(HOME / '.config' / 'opencode' / 'commands')
-    sync_mcp_opencode()
+    extra_skills, extra_mcp, remove_skills, remove_mcp_names = collect_opencode_plugins(
+        load_plugins('opencode')
+    )
+    sync_mcp_opencode(
+        extra_skills=extra_skills,
+        extra_mcp=extra_mcp,
+        remove_skills=remove_skills,
+        remove_mcp_names=remove_mcp_names,
+    )
     _write_opencode_agents_md()
     if yolo:
         yolo_opencode()
@@ -584,34 +1050,13 @@ def _write_opencode_agents_md():
     parts = [f.read_text() for f in context_files]
     agents_md = HOME / '.config' / 'opencode' / 'AGENTS.md'
     agents_md.parent.mkdir(parents=True, exist_ok=True)
+    # Remove any existing symlink before writing — writing through a symlink
+    # would corrupt the symlink target (e.g. context/CONTEXT.md).
+    if agents_md.is_symlink() or agents_md.exists():
+        agents_md.unlink()
     agents_md.write_text('\n\n---\n\n'.join(parts))
     print(f'  updated  {agents_md} ({len(parts)} context file(s))')
 
-
-def sync_prompt_skills_codex():
-    """Expose shared prompts as explicit-only Codex skills."""
-    managed = HOME / '.codex' / 'skills' / 'agent-prompts'
-    paths = []
-    for prompt in sorted((AGENTS / 'prompts').glob('*.md')):
-        name = prompt.stem
-        if not re.fullmatch(r'[a-z0-9-]{1,64}', name):
-            raise ValueError(f'invalid Codex command name: {name}')
-        folder = managed / name
-        folder.mkdir(parents=True, exist_ok=True)
-        entry = folder / 'SKILL.md'
-        entry.write_text(
-            f'---\nname: {name}\n'
-            f'description: Run the shared {name} command when explicitly invoked.\n'
-            '---\n\n'
-            f'Read and follow the instructions in `{prompt.resolve()}`.\n'
-            'Treat any YAML front matter as metadata. Treat `$ARGUMENTS` as '
-            'the text supplied after this skill invocation, or empty when omitted.\n'
-        )
-        metadata = folder / 'agents' / 'openai.yaml'
-        metadata.parent.mkdir(exist_ok=True)
-        metadata.write_text('policy:\n  allow_implicit_invocation: false\n')
-        paths.append(entry)
-    return managed, paths
 
 
 def sync_skills_codex():
@@ -628,13 +1073,12 @@ def sync_skills_codex():
 
     # Drop stale entries pointing into ~/.agents/skills/ (any layout) so the
     # list can be rebuilt from the current skills/ directory.
-    managed, prompt_skills = sync_prompt_skills_codex()
     stale_root = str((AGENTS / 'skills').resolve())
     kept = []
     for entry in entries:
         path = entry.get('path', '') if isinstance(entry, dict) else str(entry)
         resolved = str(Path(path).resolve())
-        if resolved.startswith(stale_root + os.sep) or resolved.startswith(str(managed) + os.sep):
+        if resolved.startswith(stale_root + os.sep):
             continue
         kept.append(entry)
 
@@ -642,7 +1086,6 @@ def sync_skills_codex():
         if skill.is_dir():
             kept.append({'path': str(skill.resolve()), 'enabled': True})
 
-    kept.extend({'path': str(path), 'enabled': True} for path in prompt_skills)
     doc.setdefault('skills', {})['config'] = kept
     write_toml(target, doc)
     print(f'  updated  {target} (skills.config: {len(kept)} entries)')
@@ -657,6 +1100,10 @@ def run_codex(yolo=False):
     # individual symlinks) into one file so nothing is silently dropped.
     context_dir = AGENTS / 'context'
     agents_md = config_dir / 'AGENTS.md'
+    # Remove any existing symlink before writing — writing through a symlink
+    # would corrupt the symlink target (e.g. context/CONTEXT.md).
+    if agents_md.is_symlink() or agents_md.exists():
+        agents_md.unlink()
     parts = []
     for ctx in sorted(context_dir.glob('*.md')):
         parts.append(ctx.read_text())
@@ -665,6 +1112,8 @@ def run_codex(yolo=False):
         print(f'  written  {agents_md} ({len(parts)} context files)')
     sync_skills_codex()
     sync_mcp_codex()
+    for name, entry in load_plugins('codex').items():
+        install_plugin_codex(name, resolve_plugin_path(name, entry), entry.get('alias'), entry.get('enabled', True))
     if yolo:
         yolo_codex()
 
@@ -742,6 +1191,15 @@ def main():
 
     ensure_home_symlink()
     ensure_harness_symlinks()
+
+    if (AGENTS / 'prompts').is_dir():
+        print('⚠  prompts/ detected but no longer supported.')
+        print('   setup no longer wires prompts into any harness.')
+        print(f'   Migrate each file in {AGENTS / "prompts"} to a skill under {AGENTS / "skills"}/')
+        print('   See CHANGELOG.md for the v2.0.0 migration guide.')
+        print()
+
+    check_mcp_disabled_keys()
 
     runners = {
         'claude': run_claude,
