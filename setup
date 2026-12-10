@@ -657,7 +657,13 @@ def sync_mcp_claude():
 
     def clean(name, cfg):
         result = {k: v for k, v in cfg.items() if k != 'enabled'}
-        if cfg.get('enabled', False):
+        if 'enabled' in cfg:
+            enabled = cfg['enabled']
+        elif name in existing:
+            enabled = not existing[name].get('disabled', False)
+        else:
+            enabled = False
+        if enabled:
             result.pop('disabled', None)
         else:
             result['disabled'] = True
@@ -679,7 +685,13 @@ def sync_mcp_kiro():
 
     def clean(name, cfg):
         result = {k: v for k, v in cfg.items() if k != 'enabled'}
-        if cfg.get('enabled', False):
+        if 'enabled' in cfg:
+            enabled = cfg['enabled']
+        elif name in existing:
+            enabled = not existing[name].get('disabled', False)
+        else:
+            enabled = False
+        if enabled:
             result.pop('disabled', None)
         else:
             result['disabled'] = True
@@ -723,7 +735,13 @@ def sync_mcp_agy():
 
     def clean(name, cfg):
         result = {k: v for k, v in cfg.items() if k != 'enabled'}
-        if cfg.get('enabled', False):
+        if 'enabled' in cfg:
+            enabled = cfg['enabled']
+        elif name in existing:
+            enabled = not existing[name].get('disabled', False)
+        else:
+            enabled = False
+        if enabled:
             result.pop('disabled', None)
         else:
             result['disabled'] = True
